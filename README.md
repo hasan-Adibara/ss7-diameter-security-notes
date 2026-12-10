@@ -72,6 +72,53 @@ Operator security teams under-resource signaling security because the classic th
 
 The economics are blunt: signaling attacks monetize at scale with low marginal cost, the victim of record is your subscriber, and the reputational and regulatory fallout lands on the operator that answered the question. GSMA FS.11 and FS.31 give you the control language, IR.88 gives you the interconnect rules, and monitoring gives you the detection -- a signaling firewall that only blocks is half a control; reconstructing who asked what about which subscriber, when, is what turns an incident into an investigation.
 
+## The dialectic: the strongest signaling defense, and where it genuinely holds
+
+State the defense better than the DEA vendors do. A modern interconnect stack is not defenseless: GSMA FS.11 category-based firewall policies, Diameter edge agents enforcing IR.88-derived rules, IPsec/TLS on peer links, together form a real control plane. That defense is real, and it deserves to be stated at full strength before anyone pokes at it.
+
+The bypass evolution, in the order it ran. Round one: direct exploitation of permissive peers -- answered by firewalls. Round three: abusing legitimate message shapes -- a roaming partner genuinely needs SendRoutingInfoForSM sometimes, so the firewall must pass some messages it cannot distinguish from the abusive ones, is the shape the firewall must pass. Where does the defense genuinely hold? Against high-volume, well-shaped, foreign-origin abuse -- the firewall and monitoring layer catches it. Where it loses: anything that looks like ordinary roaming from inside the trust closure, which is why the trust chain product, not the firewall, remains the perimeter's real definition.
+
+## End-to-end trace: one SMS, from sender to intercepted OTP
+
+
+1. Submission, "sender -> SMSC": the bank's SMS gateway submits the message; the SMSC holds it for delivery.
+2. Routing query, "SMSC -> HLR": the SMSC issues SendRoutingInfoForSM (MAP) or its Diameter equivalent toward the home network, asking where the subscriber is.
+3. The illegitimate step, "query -> poisoned answer":
+4. Delivery redirection, "answer -> attacker node": the SMSC routes the OTP to the attacker's address per the routing answer.
+5. Collection, "node -> attacker": the attacker reads the one-time password seconds later, inside the OTP validity window.
+6. Monetization, "OTP -> account": the attacker completes the login or payment the OTP was protecting.
+7. The defender's only sight, "account event -> signaling record": nothing in steps 2-6 is visible to the bank; the only telemetry that ever saw the attack is the operator's own signaling capture, and only if per-peer monitoring was recording.
+
+## The same weakness, three tiers of attacker
+
+A script kiddie buys SS7 access from a grey-market "global SMS termination" reseller and runs a GUI that wraps SendRoutingInfoForSM -- loud, unshaped, thousands of queries against random MSISDNs.
+
+An organized intrusion set leases access to one compromised IPX hop, shapes every query to match that hop's legitimate traffic profile, and targets a subscriber list of dozens -- the OTP-interception shape, small enough to sit under rate thresholds, disciplined enough to survive behavioral baselines for weeks.
+
+The advanced actor does not intercept OTPs at all: they hold position. Prediction: tier one generates firewall blocks, tier two generates baseline drift, tier three generates nothing until the subscriber complains -- and by then the signaling evidence is months old,.
+
+## A detection rule for the interception shape
+
+The per-peer baseline rule I consider the minimum viable monitoring, in SPL over normalized signaling records:
+
+```spl
+index=signaling operation="SendRoutingInfoForSM"
+| bucket _time span=1h
+| stats count as sri_count dc(dest_imsi) as imsi_count
+        values(origin_host) as origins by peer, _time
+| eventstats avg(imsi_count) as base stdev(imsi_count) as sd by peer
+| where imsi_count > base + (3 * sd) OR sri_count < 5 AND imsi_count > 10
+| eval verdict = case(imsi_count > base + (3*sd), "volume anomaly",
+    sri_count < 5 AND imsi_count > 10, "low-volume targeted burst")
+```
+
+The false-positive budget: the volume arm fires on legitimate event-driven bursts -- mass-marketing campaigns, disaster-alert fan-outs -- which are known and taggable by campaign calendar. The low-volume arm is the one that earns its keep: fewer than five SendRoutingInfoForSM in an hour from a peer that normally sends none, spread across distinct IMSIs, is the OTP-targeting shape, and its FP rate is near zero because honest peers simply do not query a scattering of your subscribers at low volume.
+
+## What I would hunt next
+
+Three adjacent surfaces. First, the Diameter AVP layer beneath policy: firewalls match operations, but AVP-level abuse (Visited-PLMN-Id spoofing, User-Name construction, Unsupported-Attribute probing) rides inside permitted messages -- I would hunt per-AVP anomalies within allowed operations, which no category rule sees. Second, the SMS home-routing path itself: the SMSC-to-HLR leg inside your own network is trusted by every monitoring rule aimed at interconnect, and an internal compromise there re-creates the interception chain with zero foreign-origin signals. Third, 5G's service-based architecture: the same trust-chain shape is re-emerging over HTTPS/2 between network functions, where token-based authentication replaces GT-based trust and every token issuer becomes the new STP.
+
+
 In SS7 and Diameter, your security boundary is not your network -- it is the least careful operator your peers trust. Design the interconnect as if the whole signaling planet is asking your HLR questions.
 
 ---

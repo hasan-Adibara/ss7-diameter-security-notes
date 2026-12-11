@@ -1,0 +1,39 @@
+# Lab: SS7/Diameter interception-shaped traffic detection.
+# SS7 and Diameter cannot be represented in docker (no SIGTRAN over compose
+# networks, no real IMSIs/GTs), so this lab is a VM recipe plus a placeholder
+# service that generates the signaling CDR fixture the POC scans.
+#
+# VM recipe (one Linux VM, under 30 minutes):
+#   1. Install a SIGTRAN stack for realism:
+#        sudo apt-get install -y libss7 sctp-tools wireshark
+#      (Wireshark dissects M3UA/SCTP; capture on the VM's SIGTRAN port 2905.)
+#   2. Generate test traffic on your own lab signaling node only:
+#        - MAP SRI-SM queries from a partner-SMSC GT (authorized)
+#        - MAP UPDATE_LOCATION from a non-partner GT (the anomaly)
+#      Use your lab HLR/MSC; never touch a commercial interconnect.
+#   3. Export the message log as JSONL with fields:
+#        time, op (SRI-SM|ULR|...), orig (GT), dest (GT)
+#   4. Run the POC against the export:
+#        python v5-poc/ss7-diameter-security-notes-poc.py --cdr my_lab.jsonl
+#
+# Placeholder service (docker-representable part): writes the fixture
+# JSONL so the POC has realistic-shaped input without any signaling stack.
+services:
+  ss7-fixture:
+    image: python:3.11-slim
+    working_dir: /work
+    volumes:
+      - ..:/work
+    command: python -c "import sys; sys.path.insert(0,'v5-poc'); \
+      import importlib.util; \
+      spec=importlib.util.spec_from_file_location('p','v5-poc/ss7-diameter-security-notes-poc.py'); \
+      m=importlib.util.module_from_spec(spec); spec.loader.exec_module(m); \
+      m.write_fixture('ss7_fixture.jsonl'); print('fixture written')"
+  scan:
+    image: python:3.11-slim
+    working_dir: /work
+    volumes:
+      - ..:/work
+    command: python v5-poc/ss7-diameter-security-notes-poc.py
+    depends_on:
+      - ss7-fixture
